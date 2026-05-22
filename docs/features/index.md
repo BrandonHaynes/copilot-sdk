@@ -18,6 +18,7 @@ These guides cover the capabilities you can add to your Copilot SDK application.
 | [Steering & Queueing](./steering-and-queueing.md) | Control message delivery—immediate steering vs. sequential queueing |
 | [Session Persistence](./session-persistence.md) | Resume sessions across restarts, manage session storage |
 | [Remote Sessions](./remote-sessions.md) | Share sessions to GitHub web and mobile via Mission Control |
+| [Slash Commands](./slash-commands.md) | Discover and invoke built-in CLI slash commands (`/research`, `/compact`, ...) from the SDK |
 
 ## Related
 

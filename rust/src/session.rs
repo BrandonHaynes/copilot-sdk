@@ -562,6 +562,46 @@ impl Session {
         SessionUi { session: self }
     }
 
+    /// Returns the Commands sub-API for discovering and invoking slash
+    /// commands available in this session.
+    ///
+    /// Covers built-in CLI commands (such as `/research`, `/compact`,
+    /// `/model`), skill-backed commands, and commands registered by SDK
+    /// clients via [`CommandDefinition`].
+    ///
+    /// <div class="warning">
+    ///
+    /// **Experimental.** The underlying JSON-RPC surface is marked
+    /// experimental and may change without a major version bump.
+    ///
+    /// </div>
+    pub fn commands(&self) -> SessionCommands<'_> {
+        SessionCommands { session: self }
+    }
+
+    /// Invoke the Copilot CLI's built-in `/research` deep-research command.
+    ///
+    /// Convenience wrapper for `session.commands().invoke("research", Some(query))`.
+    ///
+    /// `/research` typically returns a
+    /// [`SlashCommandInvocationResult::AgentPrompt`](crate::generated::api_types::SlashCommandInvocationResult)
+    /// whose `prompt` field is a research-mode framing of the query;
+    /// forward it to [`Session::send`] (or [`Session::send_and_wait`]) to
+    /// execute the research turn.
+    ///
+    /// <div class="warning">
+    ///
+    /// **Experimental.** The underlying JSON-RPC surface is marked
+    /// experimental and may change without a major version bump.
+    ///
+    /// </div>
+    pub async fn research(
+        &self,
+        query: &str,
+    ) -> Result<crate::generated::api_types::SlashCommandInvocationResult, Error> {
+        self.commands().invoke("research", Some(query)).await
+    }
+
     /// Returns an error if the host doesn't support elicitation.
     fn assert_elicitation(&self) -> Result<(), Error> {
         if self
@@ -730,6 +770,83 @@ impl<'a> SessionUi<'a> {
             .content
             .and_then(|c| c.get("value").and_then(|v| v.as_str()).map(String::from));
         Ok(value)
+    }
+}
+
+/// Commands sub-API for a [`Session`] — discovery and invocation of slash
+/// commands.
+///
+/// Acquired via [`Session::commands`]. Methods route to
+/// `session.commands.*` RPCs and cover built-in CLI commands (such as
+/// `/research`, `/compact`, `/model`), skill-backed commands, and
+/// commands registered by SDK clients via [`CommandDefinition`].
+///
+/// <div class="warning">
+///
+/// **Experimental.** The underlying JSON-RPC surface is marked
+/// experimental and may change without a major version bump.
+///
+/// </div>
+pub struct SessionCommands<'a> {
+    session: &'a Session,
+}
+
+impl<'a> SessionCommands<'a> {
+    /// List slash commands available in the session.
+    ///
+    /// Pass `None` to accept the CLI's defaults (typically including
+    /// built-ins, skills, and client commands). Otherwise the
+    /// [`CommandsListRequest`](crate::generated::api_types::CommandsListRequest)
+    /// filter flags control which command sources are included.
+    pub async fn list(
+        &self,
+        filters: Option<crate::generated::api_types::CommandsListRequest>,
+    ) -> Result<Vec<crate::generated::api_types::SlashCommandInfo>, Error> {
+        let result = match filters {
+            Some(filters) => self.session.rpc().commands().list_with_params(filters).await?,
+            None => self.session.rpc().commands().list().await?,
+        };
+        Ok(result.commands)
+    }
+
+    /// Invoke a slash command by name.
+    ///
+    /// A leading `/` is stripped automatically. The returned
+    /// [`SlashCommandInvocationResult`](crate::generated::api_types::SlashCommandInvocationResult)
+    /// is a tagged enum; match on it to handle text output, agent-prompt
+    /// forwarding, completion, or subcommand selection.
+    pub async fn invoke(
+        &self,
+        name: &str,
+        input: Option<&str>,
+    ) -> Result<crate::generated::api_types::SlashCommandInvocationResult, Error> {
+        let normalized = name.strip_prefix('/').unwrap_or(name).to_string();
+        self.session
+            .rpc()
+            .commands()
+            .invoke(crate::generated::api_types::CommandsInvokeRequest {
+                name: normalized,
+                input: input.map(String::from),
+            })
+            .await
+    }
+
+    /// Enqueue a slash-prefixed command string for FIFO processing.
+    ///
+    /// Queued behind any in-flight work; processed immediately when the
+    /// session is idle. Pass the full slash-prefixed string, e.g.
+    /// `"/compact"` or `"/model gpt-4"`.
+    pub async fn enqueue(
+        &self,
+        command: &str,
+    ) -> Result<crate::generated::api_types::EnqueueCommandResult, Error> {
+        self.session
+            .rpc()
+            .commands()
+            .enqueue(crate::generated::api_types::EnqueueCommandParams {
+                command: command.to_string(),
+            })
+            .await
     }
 }
 

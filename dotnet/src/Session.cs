@@ -7,6 +7,7 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -134,6 +135,21 @@ public sealed partial class CopilotSession : IAsyncDisposable
     /// Check <c>session.Capabilities.Ui?.Elicitation == true</c> before calling.
     /// </remarks>
     public ISessionUiApi Ui => field ?? Interlocked.CompareExchange(ref field, new SessionUiApiImpl(this), null) ?? field;
+
+    /// <summary>
+    /// Gets the slash-command discovery and invocation API for this session.
+    /// </summary>
+    /// <value>
+    /// An <see cref="ISessionCommandsApi"/> implementation covering built-in CLI
+    /// commands (such as <c>/research</c>, <c>/compact</c>, <c>/model</c>),
+    /// skill-backed commands, and commands registered by SDK clients.
+    /// </value>
+    /// <remarks>
+    /// The underlying JSON-RPC surface is marked experimental and may change without
+    /// a major version bump.
+    /// </remarks>
+    [Experimental(Diagnostics.Experimental)]
+    public ISessionCommandsApi Commands => field ?? Interlocked.CompareExchange(ref field, new SessionCommandsApiImpl(this), null) ?? field;
 
     internal ClientSessionApiHandlers ClientSessionApis { get; } = new();
 
@@ -390,6 +406,31 @@ public sealed partial class CopilotSession : IAsyncDisposable
                 "error");
             throw;
         }
+    }
+
+    /// <summary>
+    /// Invokes the Copilot CLI's built-in <c>/research</c> deep-research command.
+    /// Convenience wrapper for <c>Commands.InvokeAsync("research", query)</c>.
+    /// </summary>
+    /// <param name="query">The research query.</param>
+    /// <param name="cancellationToken">Optional cancellation token.</param>
+    /// <returns>
+    /// A <see cref="SlashCommandInvocationResult"/>. <c>/research</c> typically returns a
+    /// <see cref="SlashCommandInvocationResultAgentPrompt"/> whose
+    /// <see cref="SlashCommandInvocationResultAgentPrompt.Prompt"/> is a research-mode framing
+    /// of the query; forward it to <see cref="SendAsync(string, CancellationToken)"/> (or
+    /// <see cref="SendAndWaitAsync(string, TimeSpan?, CancellationToken)"/>) to execute the
+    /// research turn.
+    /// </returns>
+    /// <remarks>
+    /// The underlying JSON-RPC surface is marked experimental and may change without
+    /// a major version bump.
+    /// </remarks>
+    [Experimental(Diagnostics.Experimental)]
+    public Task<SlashCommandInvocationResult> ResearchAsync(string query, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return Commands.InvokeAsync("research", query, cancellationToken);
     }
 
     /// <summary>
@@ -1118,6 +1159,35 @@ public sealed partial class CopilotSession : IAsyncDisposable
             }
 
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Implements <see cref="ISessionCommandsApi"/> backed by the session's RPC connection.
+    /// </summary>
+    [Experimental(Diagnostics.Experimental)]
+    private sealed class SessionCommandsApiImpl(CopilotSession session) : ISessionCommandsApi
+    {
+        public async Task<IReadOnlyList<SlashCommandInfo>> ListAsync(CommandsListRequest? request, CancellationToken cancellationToken)
+        {
+            session.ThrowIfDisposed();
+            var result = await session.Rpc.Commands.ListAsync(request, cancellationToken);
+            return (IReadOnlyList<SlashCommandInfo>)result.Commands;
+        }
+
+        public Task<SlashCommandInvocationResult> InvokeAsync(string name, string? input, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(name);
+            session.ThrowIfDisposed();
+            var normalized = name.StartsWith('/') ? name[1..] : name;
+            return session.Rpc.Commands.InvokeAsync(normalized, input, cancellationToken);
+        }
+
+        public Task<EnqueueCommandResult> EnqueueAsync(string command, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(command);
+            session.ThrowIfDisposed();
+            return session.Rpc.Commands.EnqueueAsync(command, cancellationToken);
         }
     }
 

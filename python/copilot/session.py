@@ -27,6 +27,10 @@ from ._telemetry import get_trace_context, trace_context
 from .generated.rpc import (
     ClientSessionApiHandlers,
     CommandsHandlePendingCommandRequest,
+    CommandsInvokeRequest,
+    CommandsListRequest,
+    EnqueueCommandParams,
+    EnqueueCommandResult,
     ExternalToolTextResultForLlm,
     HandlePendingToolCallRequest,
     LogRequest,
@@ -36,6 +40,8 @@ from .generated.rpc import (
     PermissionDecisionRequest,
     SessionLogLevel,
     SessionRpc,
+    SlashCommandInfo,
+    SlashCommandInvocationResult,
     UIElicitationRequest,
     UIElicitationResponse,
     UIElicitationResponseAction,
@@ -608,6 +614,85 @@ class SessionUiApi:
         ):
             return str(rpc_result.content["value"])
         return None
+
+
+# ============================================================================
+# Session Commands API
+# ============================================================================
+
+
+class SessionCommandsApi:
+    """Discovery and invocation surface for slash commands available in this session.
+
+    Includes built-in CLI commands (such as ``/research``, ``/compact``,
+    ``/model``), skill-backed commands, and commands registered by SDK
+    clients via :class:`CommandDefinition`.
+
+    Obtained via :attr:`CopilotSession.commands`.
+
+    Experimental: the underlying JSON-RPC surface is marked experimental
+    and may change without a major version bump.
+    """
+
+    def __init__(self, session: CopilotSession) -> None:
+        self._session = session
+
+    async def list(
+        self,
+        *,
+        include_builtins: bool | None = None,
+        include_skills: bool | None = None,
+        include_client_commands: bool | None = None,
+    ) -> list[SlashCommandInfo]:
+        """List slash commands available in the session.
+
+        Defaults include built-in CLI commands, skill-backed commands, and
+        commands registered by SDK clients. Pass filter flags to narrow
+        the set.
+        """
+        params = CommandsListRequest(
+            include_builtins=include_builtins,
+            include_skills=include_skills,
+            include_client_commands=include_client_commands,
+        )
+        result = await self._session.rpc.commands.list(params)
+        return result.commands
+
+    async def invoke(
+        self, name: str, input: str | None = None
+    ) -> SlashCommandInvocationResult:
+        """Invoke a slash command by name.
+
+        The result is a discriminated union: a ``text`` result is meant
+        for display, an ``agent-prompt`` result should be forwarded to
+        :meth:`CopilotSession.send` to execute the synthesized prompt
+        (this is how ``/research`` typically returns its expanded
+        prompt), a ``completed`` result indicates the command finished
+        with no further action, and a ``select-subcommand`` result asks
+        the caller to pick a subcommand and invoke it.
+
+        Args:
+            name: Command name; a leading ``/`` is stripped automatically.
+            input: Raw input string after the command name.
+        """
+        normalized = name[1:] if name.startswith("/") else name
+        return await self._session.rpc.commands.invoke(
+            CommandsInvokeRequest(name=normalized, input=input)
+        )
+
+    async def enqueue(self, command: str) -> EnqueueCommandResult:
+        """Enqueue a slash-prefixed command string for FIFO processing.
+
+        Queued behind any in-flight work; processed immediately when the
+        session is idle.
+
+        Args:
+            command: Slash-prefixed command string, e.g. ``"/compact"``
+                or ``"/model gpt-4"``.
+        """
+        return await self._session.rpc.commands.enqueue(
+            EnqueueCommandParams(command=command)
+        )
 
 
 # ============================================================================
@@ -1188,6 +1273,25 @@ class CopilotSession:
         """
         return SessionUiApi(self)
 
+    @property
+    def commands(self) -> SessionCommandsApi:
+        """Discovery and invocation surface for slash commands.
+
+        Covers built-in CLI commands (such as ``/research``, ``/compact``,
+        ``/model``), skill-backed commands, and commands registered by SDK
+        clients.
+
+        Experimental: the underlying JSON-RPC surface is marked
+        experimental and may change without a major version bump.
+
+        Example:
+            >>> cmds = await session.commands.list(include_builtins=True)
+            >>> result = await session.commands.invoke("research", "WebAssembly")
+            >>> if result.kind.value == "agent-prompt":
+            ...     await session.send(result.prompt)
+        """
+        return SessionCommandsApi(self)
+
     @functools.cached_property
     def workspace_path(self) -> pathlib.Path | None:
         """
@@ -1375,6 +1479,26 @@ class CopilotSession:
             raise TimeoutError(f"Timeout after {timeout}s waiting for session.idle")
         finally:
             unsubscribe()
+
+    async def research(self, query: str) -> SlashCommandInvocationResult:
+        """Invoke the Copilot CLI's built-in ``/research`` deep-research command.
+
+        Convenience wrapper for ``session.commands.invoke("research", query)``.
+
+        ``/research`` typically returns an ``agent-prompt`` result whose
+        ``prompt`` field is a research-mode framing of the query; forward
+        it to :meth:`send` (or :meth:`send_and_wait`) to execute the
+        research turn.
+
+        Experimental: the underlying JSON-RPC surface is marked
+        experimental and may change without a major version bump.
+
+        Example:
+            >>> result = await session.research("WebAssembly component model")
+            >>> if result.kind.value == "agent-prompt":
+            ...     await session.send_and_wait(result.prompt)
+        """
+        return await self.commands.invoke("research", query)
 
     def on(self, handler: Callable[[SessionEvent], None]) -> Callable[[], None]:
         """

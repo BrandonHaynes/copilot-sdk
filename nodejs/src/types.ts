@@ -12,6 +12,20 @@ import type { SessionEvent as GeneratedSessionEvent } from "./generated/session-
 import type { CopilotSession } from "./session.js";
 import type { RemoteSessionMode } from "./generated/rpc.js";
 export type { RemoteSessionMode } from "./generated/rpc.js";
+export type {
+    SlashCommandInfo,
+    SlashCommandInput,
+    SlashCommandInputCompletion,
+    SlashCommandKind,
+    SlashCommandInvocationResult,
+    SlashCommandTextResult,
+    SlashCommandAgentPromptResult,
+    SlashCommandCompletedResult,
+    SlashCommandSelectSubcommandResult,
+    SlashCommandSelectSubcommandOption,
+    CommandsListRequest,
+    EnqueueCommandResult,
+} from "./generated/rpc.js";
 export type SessionEvent = GeneratedSessionEvent;
 export type { SessionFsProvider } from "./sessionFsProvider.js";
 export { createSessionFsAdapter } from "./sessionFsProvider.js";
@@ -717,6 +731,53 @@ export interface SessionUiApi {
      * @throws Error if the host does not support elicitation.
      */
     input(message: string, options?: UiInputOptions): Promise<string | null>;
+}
+
+/**
+ * The `session.commands` API object for discovering and invoking slash
+ * commands (built-in CLI commands like `/research`, `/compact`, `/model`,
+ * skill-backed commands, and commands registered by SDK clients).
+ *
+ * @experimental The underlying JSON-RPC surface is marked experimental and
+ * may change without a major version bump.
+ */
+export interface SessionCommandsApi {
+    /**
+     * Lists slash commands available in the session.
+     * Defaults include built-in CLI commands, skill-backed commands, and
+     * commands registered by SDK clients. Pass options to narrow the set.
+     */
+    list(options?: import("./generated/rpc.js").CommandsListRequest): Promise<
+        import("./generated/rpc.js").SlashCommandInfo[]
+    >;
+
+    /**
+     * Invokes a slash command by name.
+     *
+     * The result is a discriminated union: a `text` result is meant for
+     * display, an `agent-prompt` result should be forwarded to
+     * {@link CopilotSession.send} to execute the synthesized prompt
+     * (this is how `/research` typically returns its expanded prompt),
+     * a `completed` result indicates the command finished with no further
+     * action, and a `select-subcommand` result asks the caller to pick a
+     * subcommand and invoke it.
+     *
+     * @param name Command name; a leading `/` is stripped automatically.
+     * @param input Raw input string after the command name (optional).
+     */
+    invoke(
+        name: string,
+        input?: string
+    ): Promise<import("./generated/rpc.js").SlashCommandInvocationResult>;
+
+    /**
+     * Enqueues a slash-prefixed command string for FIFO processing on the
+     * local session (e.g. `"/compact"`, `"/model gpt-4"`). Queued behind
+     * any in-flight work; processed immediately when the session is idle.
+     */
+    enqueue(
+        command: string
+    ): Promise<import("./generated/rpc.js").EnqueueCommandResult>;
 }
 
 export interface ToolCallRequestPayload {

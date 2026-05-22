@@ -61,6 +61,7 @@ import com.github.copilot.sdk.json.AutoModeSwitchResponse;
 import com.github.copilot.sdk.json.CommandContext;
 import com.github.copilot.sdk.json.CommandDefinition;
 import com.github.copilot.sdk.json.CommandHandler;
+import com.github.copilot.sdk.json.CommandsListFilters;
 import com.github.copilot.sdk.json.ElicitationContext;
 import com.github.copilot.sdk.json.ElicitationHandler;
 import com.github.copilot.sdk.json.ElicitationParams;
@@ -85,11 +86,14 @@ import com.github.copilot.sdk.json.PreToolUseHookInput;
 import com.github.copilot.sdk.json.SendMessageRequest;
 import com.github.copilot.sdk.json.SendMessageResponse;
 import com.github.copilot.sdk.json.SessionCapabilities;
+import com.github.copilot.sdk.json.SessionCommandsApi;
+import com.github.copilot.sdk.json.EnqueueCommandResult;
 import com.github.copilot.sdk.json.SessionEndHookInput;
 import com.github.copilot.sdk.json.SessionHooks;
 import com.github.copilot.sdk.json.SessionStartHookInput;
 import com.github.copilot.sdk.json.SessionUiApi;
 import com.github.copilot.sdk.json.SessionUiCapabilities;
+import com.github.copilot.sdk.json.SlashCommandInvocationResult;
 import com.github.copilot.sdk.json.ToolDefinition;
 import com.github.copilot.sdk.json.ToolResultObject;
 import com.github.copilot.sdk.json.UserInputHandler;
@@ -156,6 +160,7 @@ public final class CopilotSession implements AutoCloseable {
     private volatile String workspacePath;
     private volatile SessionCapabilities capabilities = new SessionCapabilities();
     private final SessionUiApi ui;
+    private final SessionCommandsApi commands;
     private final JsonRpcClient rpc;
     private volatile SessionRpc sessionRpc;
     private final Set<Consumer<SessionEvent>> eventHandlers = ConcurrentHashMap.newKeySet();
@@ -209,6 +214,7 @@ public final class CopilotSession implements AutoCloseable {
         this.rpc = rpc;
         this.workspacePath = workspacePath;
         this.ui = new SessionUiApiImpl();
+        this.commands = new SessionCommandsApiImpl();
         var executor = new ScheduledThreadPoolExecutor(1, r -> {
             var t = new Thread(r, "sendAndWait-timeout");
             t.setDaemon(true);
@@ -294,6 +300,50 @@ public final class CopilotSession implements AutoCloseable {
      */
     public SessionUiApi getUi() {
         return ui;
+    }
+
+    /**
+     * Gets the commands API for listing and invoking slash commands in this session.
+     * <p>
+     * Covers built-in CLI commands (such as {@code /research}), skill-backed
+     * commands, and commands registered by SDK clients.
+     * <p>
+     * <b>Experimental.</b> The underlying JSON-RPC surface is marked experimental
+     * and may change without a major version bump.
+     *
+     * @return the commands API (never {@code null})
+     * @since 1.0.0
+     */
+    public SessionCommandsApi getCommands() {
+        return commands;
+    }
+
+    /**
+     * Convenience for invoking the built-in {@code /research} slash command.
+     * <p>
+     * Equivalent to {@code getCommands().invoke("research", query)}. The command
+     * typically returns a {@link SlashCommandInvocationResult.AgentPrompt}; the
+     * caller forwards {@link SlashCommandInvocationResult.AgentPrompt#prompt()}
+     * to {@link #send(String)} or {@link #sendAndWait(String)} to execute the
+     * synthesized research turn.
+     *
+     * <pre>{@code
+     * var result = session.research("How does WebAssembly garbage collection work?").get();
+     * if (result instanceof SlashCommandInvocationResult.AgentPrompt ap) {
+     *     session.send(ap.prompt());
+     * }
+     * }</pre>
+     *
+     * <p>
+     * <b>Experimental.</b> May change without a major version bump.
+     *
+     * @param query
+     *            the research query
+     * @return a future resolving to the invocation result
+     * @since 1.0.0
+     */
+    public CompletableFuture<SlashCommandInvocationResult> research(String query) {
+        return commands.invoke("research", query);
     }
 
     /**
@@ -1224,7 +1274,55 @@ public final class CopilotSession implements AutoCloseable {
     }
 
     /**
-     * Retrieves a registered tool by name.
+     * Implements {@link SessionCommandsApi} backed by the session's RPC connection.
+     */
+    private final class SessionCommandsApiImpl implements SessionCommandsApi {
+
+        @Override
+        public CompletableFuture<java.util.List<com.github.copilot.sdk.generated.rpc.SlashCommandInfo>> list(
+                CommandsListFilters filters) {
+            var params = new java.util.LinkedHashMap<String, Object>();
+            params.put("sessionId", sessionId);
+            if (filters != null) {
+                if (filters.includeBuiltins() != null) {
+                    params.put("includeBuiltins", filters.includeBuiltins());
+                }
+                if (filters.includeSkills() != null) {
+                    params.put("includeSkills", filters.includeSkills());
+                }
+                if (filters.includeClientCommands() != null) {
+                    params.put("includeClientCommands", filters.includeClientCommands());
+                }
+            }
+            return rpc.invoke("session.commands.list", params,
+                    com.github.copilot.sdk.generated.rpc.SessionCommandsListResult.class)
+                    .thenApply(com.github.copilot.sdk.generated.rpc.SessionCommandsListResult::commands);
+        }
+
+        @Override
+        public CompletableFuture<SlashCommandInvocationResult> invoke(String name, String input) {
+            if (name == null) {
+                throw new IllegalArgumentException("name must not be null");
+            }
+            String stripped = name.startsWith("/") ? name.substring(1) : name;
+            var params = new java.util.LinkedHashMap<String, Object>();
+            params.put("sessionId", sessionId);
+            params.put("name", stripped);
+            if (input != null) {
+                params.put("input", input);
+            }
+            return rpc.invoke("session.commands.invoke", params, SlashCommandInvocationResult.class);
+        }
+
+        @Override
+        public CompletableFuture<EnqueueCommandResult> enqueue(String command) {
+            if (command == null) {
+                throw new IllegalArgumentException("command must not be null");
+            }
+            var params = java.util.Map.of("sessionId", (Object) sessionId, "command", (Object) command);
+            return rpc.invoke("session.commands.enqueue", params, EnqueueCommandResult.class);
+        }
+    }
      *
      * @param name
      *            the tool name

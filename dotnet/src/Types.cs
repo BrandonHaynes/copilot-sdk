@@ -1123,6 +1123,54 @@ public interface ISessionUiApi
     Task<string?> InputAsync(string message, UiInputOptions? options = null, CancellationToken cancellationToken = default);
 }
 
+/// <summary>
+/// Provides discovery and invocation of slash commands available in a session.
+/// Covers built-in CLI commands (such as <c>/research</c>, <c>/compact</c>,
+/// <c>/model</c>), skill-backed commands, and commands registered by SDK clients
+/// via <see cref="CommandDefinition"/>.
+/// </summary>
+/// <remarks>
+/// The underlying JSON-RPC surface is marked experimental and may change without
+/// a major version bump.
+/// </remarks>
+[Experimental(Diagnostics.Experimental)]
+public interface ISessionCommandsApi
+{
+    /// <summary>
+    /// Lists slash commands available in the session. Pass <paramref name="request"/>
+    /// to filter which command sources are included.
+    /// </summary>
+    /// <param name="request">Optional filters controlling which command sources to include.</param>
+    /// <param name="cancellationToken">Optional cancellation token.</param>
+    /// <returns>The slash commands available in this session.</returns>
+    Task<IReadOnlyList<SlashCommandInfo>> ListAsync(CommandsListRequest? request = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Invokes a slash command by name. A leading <c>/</c> is stripped automatically.
+    /// </summary>
+    /// <param name="name">Command name; leading slash is stripped.</param>
+    /// <param name="input">Raw input string after the command name.</param>
+    /// <param name="cancellationToken">Optional cancellation token.</param>
+    /// <returns>
+    /// A <see cref="SlashCommandInvocationResult"/>: a <see cref="SlashCommandInvocationResultText"/>
+    /// is meant for display; a <see cref="SlashCommandInvocationResultAgentPrompt"/> should be
+    /// forwarded to <see cref="CopilotSession.SendAsync(string, CancellationToken)"/> to execute
+    /// the synthesized prompt; a <see cref="SlashCommandInvocationResultCompleted"/> indicates
+    /// the command finished with no further action; a <see cref="SlashCommandInvocationResultSelectSubcommand"/>
+    /// asks the caller to pick a subcommand and invoke it.
+    /// </returns>
+    Task<SlashCommandInvocationResult> InvokeAsync(string name, string? input = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Enqueues a slash-prefixed command string for FIFO processing. Queued behind any
+    /// in-flight work; processed immediately when the session is idle.
+    /// </summary>
+    /// <param name="command">Slash-prefixed command string, e.g. <c>"/compact"</c> or <c>"/model gpt-4"</c>.</param>
+    /// <param name="cancellationToken">Optional cancellation token.</param>
+    /// <returns>Indicates whether the command was accepted into the queue.</returns>
+    Task<EnqueueCommandResult> EnqueueAsync(string command, CancellationToken cancellationToken = default);
+}
+
 // ============================================================================
 // Elicitation Types (server → client callback)
 // ============================================================================

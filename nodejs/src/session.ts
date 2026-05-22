@@ -33,6 +33,7 @@ import type {
     ModelCapabilitiesOverride,
     SectionTransformFn,
     SessionCapabilities,
+    SessionCommandsApi,
     SessionEvent,
     SessionEventHandler,
     SessionEventPayload,
@@ -186,6 +187,41 @@ export class CopilotSession {
     }
 
     /**
+     * Discovery and invocation surface for slash commands available in this
+     * session — built-in CLI commands (such as `/research`, `/compact`,
+     * `/model`), skill-backed commands, and commands registered by SDK
+     * clients via {@link CommandDefinition}.
+     *
+     * @experimental The underlying JSON-RPC surface is marked experimental
+     * and may change without a major version bump.
+     *
+     * @example
+     * ```typescript
+     * // Discover available built-in commands
+     * const cmds = await session.commands.list({ includeBuiltins: true });
+     *
+     * // Invoke a built-in command and forward the synthesized prompt
+     * const result = await session.commands.invoke("research", "WebAssembly");
+     * if (result.kind === "agent-prompt") {
+     *   await session.send({ prompt: result.prompt });
+     * }
+     * ```
+     */
+    get commands(): SessionCommandsApi {
+        return {
+            list: async (options) => {
+                const result = await this.rpc.commands.list(options);
+                return result.commands;
+            },
+            invoke: (name: string, input?: string) => {
+                const normalized = name.startsWith("/") ? name.slice(1) : name;
+                return this.rpc.commands.invoke({ name: normalized, input });
+            },
+            enqueue: (command: string) => this.rpc.commands.enqueue({ command }),
+        };
+    }
+
+    /**
      * Sends a message to this session and waits for the response.
      *
      * The message is processed asynchronously. Subscribe to events via {@link on}
@@ -303,6 +339,32 @@ export class CopilotSession {
             }
             unsubscribe();
         }
+    }
+
+    /**
+     * Invokes the Copilot CLI's built-in `/research` deep-research command
+     * with the given query. Convenience wrapper for
+     * `session.commands.invoke("research", query)`.
+     *
+     * `/research` typically returns an `agent-prompt` result whose `prompt`
+     * field is a research-mode framing of the query; forward it to
+     * {@link send} (or {@link sendAndWait}) to execute the research turn:
+     *
+     * @experimental The underlying JSON-RPC surface is marked experimental
+     * and may change without a major version bump.
+     *
+     * @example
+     * ```typescript
+     * const result = await session.research("WebAssembly component model");
+     * if (result.kind === "agent-prompt") {
+     *   await session.sendAndWait({ prompt: result.prompt });
+     * }
+     * ```
+     */
+    async research(
+        query: string
+    ): Promise<import("./generated/rpc.js").SlashCommandInvocationResult> {
+        return this.commands.invoke("research", query);
     }
 
     /**

@@ -1023,6 +1023,30 @@ type SessionUI struct {
 	session *Session
 }
 
+// SessionCommands provides discovery and invocation of slash commands available in
+// the session. Obtained via [Session.Commands]. Covers built-in CLI commands
+// (such as /research, /compact, /model), skill-backed commands, and commands
+// registered by SDK clients via [CommandDefinition].
+//
+// Experimental: the underlying JSON-RPC surface is marked experimental and may
+// change without a major version bump.
+type SessionCommands struct {
+	session *Session
+}
+
+// CommandsListOptions configures filters for [SessionCommands.List].
+//
+// Each flag defaults to nil, meaning the CLI's default (typically include all)
+// is used. Set a pointer to bool to override.
+type CommandsListOptions struct {
+	// IncludeBuiltins toggles inclusion of runtime built-in commands.
+	IncludeBuiltins *bool
+	// IncludeSkills toggles inclusion of enabled user-invocable skills.
+	IncludeSkills *bool
+	// IncludeClientCommands toggles inclusion of commands registered by SDK clients.
+	IncludeClientCommands *bool
+}
+
 // ResumeSessionConfig configures options when resuming a session
 type ResumeSessionConfig struct {
 	// ClientName identifies the application using the SDK.

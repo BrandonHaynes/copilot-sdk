@@ -900,6 +900,85 @@ func (ui *SessionUI) Input(ctx context.Context, message string, opts *UiInputOpt
 	return "", false, nil
 }
 
+// Commands returns the slash-command discovery and invocation API.
+// Covers built-in CLI commands (such as /research, /compact, /model),
+// skill-backed commands, and commands registered by SDK clients.
+//
+// Experimental: the underlying JSON-RPC surface is marked experimental and
+// may change without a major version bump.
+func (s *Session) Commands() *SessionCommands {
+	return &SessionCommands{session: s}
+}
+
+// Research invokes the Copilot CLI's built-in /research deep-research command.
+// Convenience wrapper around session.Commands().Invoke(ctx, "research", query).
+//
+// /research typically returns an agent-prompt result whose Prompt field is a
+// research-mode framing of the query; forward it to [Session.Send] (or
+// [Session.SendAndWait]) to execute the research turn.
+//
+// Experimental: the underlying JSON-RPC surface is marked experimental and
+// may change without a major version bump.
+func (s *Session) Research(ctx context.Context, query string) (rpc.SlashCommandInvocationResult, error) {
+	return s.Commands().Invoke(ctx, "research", &query)
+}
+
+// List returns the slash commands available in the session.
+//
+// Pass nil to accept the CLI's defaults (typically including built-ins,
+// skills, and client commands). Otherwise pointers in opts control which
+// command sources are included.
+func (c *SessionCommands) List(ctx context.Context, opts *CommandsListOptions) ([]rpc.SlashCommandInfo, error) {
+	var req *rpc.CommandsListRequest
+	if opts != nil {
+		req = &rpc.CommandsListRequest{
+			IncludeBuiltins:       opts.IncludeBuiltins,
+			IncludeSkills:         opts.IncludeSkills,
+			IncludeClientCommands: opts.IncludeClientCommands,
+		}
+	}
+	var result *rpc.CommandList
+	var err error
+	if req != nil {
+		result, err = c.session.RPC.Commands.List(ctx, req)
+	} else {
+		result, err = c.session.RPC.Commands.List(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return result.Commands, nil
+}
+
+// Invoke runs a slash command by name. A leading "/" is stripped automatically.
+//
+// The returned [rpc.SlashCommandInvocationResult] is a discriminated union;
+// type-switch on it to handle text output, agent-prompt forwarding,
+// completion, or subcommand selection.
+//
+// Pass nil for input when the command takes no raw input.
+func (c *SessionCommands) Invoke(ctx context.Context, name string, input *string) (rpc.SlashCommandInvocationResult, error) {
+	normalized := name
+	if len(normalized) > 0 && normalized[0] == '/' {
+		normalized = normalized[1:]
+	}
+	return c.session.RPC.Commands.Invoke(ctx, &rpc.CommandsInvokeRequest{
+		Name:  normalized,
+		Input: input,
+	})
+}
+
+// Enqueue queues a slash-prefixed command string for FIFO processing.
+// Queued behind any in-flight work; processed immediately when the session
+// is idle.
+//
+// Pass the full slash-prefixed string, e.g. "/compact" or "/model gpt-4".
+func (c *SessionCommands) Enqueue(ctx context.Context, command string) (*rpc.EnqueueCommandResult, error) {
+	return c.session.RPC.Commands.Enqueue(ctx, &rpc.EnqueueCommandParams{
+		Command: command,
+	})
+}
+
 // fromRPCElicitationResult converts the RPC result to the SDK ElicitationResult.
 func fromRPCElicitationResult(r *rpc.UIElicitationResponse) *ElicitationResult {
 	if r == nil {
